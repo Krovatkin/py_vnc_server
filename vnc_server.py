@@ -99,12 +99,26 @@ def do_handshake(conn, width, height):
 
 def handle_client(conn, sct, xinput, width, height):
     """Handle client message loop after handshake."""
+    # Server native format: BGRA (rshift=16, gshift=8, bshift=0)
+    # If client requests different format, we swap bytes
+    need_rb_swap = False
+
     while True:
         msg_type = recv_exact(conn, 1)[0]
 
         if msg_type == 0:  # SetPixelFormat
-            recv_exact(conn, 19)
-            log.info("SetPixelFormat (ignored)")
+            data = recv_exact(conn, 19)  # 3 padding + 16 pixel format
+            pf = data[3:]  # skip padding
+            bpp, depth, be, tc = struct.unpack("!BBBB", pf[:4])
+            rmax, gmax, bmax = struct.unpack("!HHH", pf[4:10])
+            rs, gs, bs = struct.unpack("!BBB", pf[10:13])
+            log.info("SetPixelFormat: bpp=%d depth=%d be=%d tc=%d r(%d<<%d) g(%d<<%d) b(%d<<%d)",
+                     bpp, depth, be, tc, rmax, rs, gmax, gs, bmax, bs)
+            # mss gives BGRA: byte0=B, byte1=G, byte2=R, byte3=A (rshift=16, bshift=0)
+            # If client wants rshift=0 (RGBA), we need to swap R and B
+            need_rb_swap = (rs == 0 and bs == 16)
+            if need_rb_swap:
+                log.info("Client wants RGBA - will swap R/B channels")
 
         elif msg_type == 2:  # SetEncodings
             data = recv_exact(conn, 3)
@@ -119,6 +133,10 @@ def handle_client(conn, sct, xinput, width, height):
             log.info("FBUpdateReq: incr=%d %dx%d+%d+%d", incremental, w, h, x, y)
 
             framebuffer = grab_screen(sct)
+            if need_rb_swap:
+                fb = bytearray(framebuffer)
+                fb[0::4], fb[2::4] = fb[2::4], fb[0::4]
+                framebuffer = bytes(fb)
             header = struct.pack("!BxH", 0, 1)
             rect_header = struct.pack("!HHHHi", 0, 0, width, height, 0)
             conn.sendall(header + rect_header + framebuffer)
