@@ -29,6 +29,36 @@ log = logging.getLogger("vnc")
 BPP = 4  # bytes per pixel (32-bit BGRA)
 PORT = 7777
 SERVER_NAME = b"vnc_mvp"
+ENC_CURSOR = -239  # cursor pseudo-encoding
+
+# 16x16 arrow cursor: 1=white, 2=black outline, 0=transparent
+_CURSOR_PATTERN = [
+    "2000000000000000",
+    "2200000000000000",
+    "2120000000000000",
+    "2112000000000000",
+    "2111200000000000",
+    "2111120000000000",
+    "2111112000000000",
+    "2111111200000000",
+    "2111111120000000",
+    "2111112220000000",
+    "2111120000000000",
+    "2121112000000000",
+    "2021112000000000",
+    "0002111200000000",
+    "0002111200000000",
+    "0000222000000000",
+]
+_CW, _CH = 16, 16
+_CURSOR_PIXELS = bytearray(_CW * _CH * 4)
+_CURSOR_MASK = bytearray(((_CW + 7) // 8) * _CH)
+for _y, _row in enumerate(_CURSOR_PATTERN):
+    for _x, _ch in enumerate(_row):
+        if _ch != "0":
+            _off = (_y * _CW + _x) * 4
+            _CURSOR_PIXELS[_off:_off+4] = b"\xff\xff\xff\xff" if _ch == "1" else b"\x00\x00\x00\xff"
+            _CURSOR_MASK[_y * ((_CW + 7) // 8) + _x // 8] |= 0x80 >> (_x % 8)
 
 
 # --- VNC protocol ---
@@ -102,6 +132,8 @@ def handle_client(conn, sct, xinput, width, height):
     # Server native format: BGRA (rshift=16, gshift=8, bshift=0)
     # If client requests different format, we swap bytes
     need_rb_swap = False
+    client_wants_cursor = False
+    cursor_sent = False
 
     while True:
         msg_type = recv_exact(conn, 1)[0]
@@ -126,6 +158,9 @@ def handle_client(conn, sct, xinput, width, height):
             enc_data = recv_exact(conn, count * 4)
             encodings = struct.unpack(f"!{count}i", enc_data)
             log.info("SetEncodings: %s", encodings)
+            if ENC_CURSOR in encodings:
+                client_wants_cursor = True
+                cursor_sent = False  # re-send on next frame
 
         elif msg_type == 3:  # FramebufferUpdateRequest
             data = recv_exact(conn, 9)
@@ -137,9 +172,25 @@ def handle_client(conn, sct, xinput, width, height):
                 fb = bytearray(framebuffer)
                 fb[0::4], fb[2::4] = fb[2::4], fb[0::4]
                 framebuffer = bytes(fb)
-            header = struct.pack("!BxH", 0, 1)
+
+            # Build update: screen rect + optional cursor rect
+            num_rects = 1
+            cursor_data = b""
+            if client_wants_cursor and not cursor_sent:
+                num_rects = 2
+                cpx = bytes(_CURSOR_PIXELS)
+                if need_rb_swap:
+                    cpx = bytearray(cpx)
+                    cpx[0::4], cpx[2::4] = cpx[2::4], cpx[0::4]
+                    cpx = bytes(cpx)
+                # Cursor rect: hotspot as x,y; size as w,h; encoding=-239
+                cursor_data = struct.pack("!HHHHi", 0, 0, _CW, _CH, ENC_CURSOR) + cpx + bytes(_CURSOR_MASK)
+                cursor_sent = True
+                log.info("Sending cursor (%dx%d)", _CW, _CH)
+
+            header = struct.pack("!BxH", 0, num_rects)
             rect_header = struct.pack("!HHHHi", 0, 0, width, height, 0)
-            conn.sendall(header + rect_header + framebuffer)
+            conn.sendall(header + rect_header + framebuffer + cursor_data)
 
         elif msg_type == 4:  # KeyEvent
             data = recv_exact(conn, 7)
