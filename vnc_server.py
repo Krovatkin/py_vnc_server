@@ -6,6 +6,14 @@ Listens on port 7777.
 
 Connect with TigerVNC:
     vncviewer localhost:7777 -DotWhenNoCursor -RemoteResize
+
+struct.pack/unpack format cheatsheet (! = network/big-endian):
+    B = uint8      (1 byte)
+    H = uint16     (2 bytes)
+    I = uint32     (4 bytes)
+    i = int32      (4 bytes, signed - used for encoding types)
+    x = pad byte   (1 byte, ignored)
+    Example: "!BxxI" = uint8 + 2 pad bytes + uint32 = 7 bytes
 """
 
 import socket
